@@ -20,7 +20,7 @@ from noircode.config import Config
 def _quantize(tone: np.ndarray, levels: int) -> np.ndarray:
     """Quantize a float [0,255] tone map to integer tonal levels."""
     q = np.round(tone / 255.0 * (levels - 1))
-    return np.clip(q, 0, levels - 1).astype(np.int32)
+    return np.asarray(np.clip(q, 0, levels - 1), dtype=np.int32)
 
 
 def image_to_levels(image: np.ndarray, cfg: Config) -> np.ndarray:
