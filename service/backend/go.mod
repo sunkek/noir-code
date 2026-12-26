@@ -1,6 +1,6 @@
 module github.com/noircode/backend
 
-go 1.26.1
+go 1.26.12
 
 toolchain go1.26.11
 
