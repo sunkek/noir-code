@@ -35,9 +35,11 @@ docker compose -f docker-compose.prod.yml up -d --wait
 
 Swagger is at `/api/v1/docs`.
 
-## Continuous deploy
+## Deploying
 
-Pushes to `main` deploy via the `deploy` job in `.github/workflows/images.yml`.
+Deploys are manual. A push to `main` builds the images; run the
+`build-images` workflow (`gh workflow run images.yml --ref main`) to ship them. The `deploy` job in
+`.github/workflows/images.yml` does the rollout.
 It SSHes in as `deploy` with a key that `authorized_keys` pins to
 `command="/opt/ci-deploy.sh noircode",restrict`, and sends only
 `NAME_TAG=<sha>` pairs for the images that were rebuilt. The script refuses
