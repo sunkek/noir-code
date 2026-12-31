@@ -102,11 +102,22 @@ function Encoder({ t }: { t: Dict }) {
   )
 }
 
+// Thrown when the gateway's per-client limit is spent; seconds until it resets.
+class RateLimited extends Error {
+  retryAfter: number
+
+  constructor(res: Response, detail: string) {
+    super(detail)
+    this.retryAfter = Number(res.headers.get('Retry-After')) || 60
+  }
+}
+
 // POST an image blob to the decode endpoint. Throws on HTTP error.
 async function postDecode(blob: Blob, filename = 'capture.jpg'): Promise<DecodeResult> {
   const fd = new FormData()
   fd.append('image', blob, filename)
   const res = await fetch(`${API}/decode`, { method: 'POST', body: fd })
+  if (res.status === 429) throw new RateLimited(res, await errorDetail(res))
   if (!res.ok) throw new Error(await errorDetail(res))
   return (await res.json()) as DecodeResult
 }
@@ -114,6 +125,14 @@ async function postDecode(blob: Blob, filename = 'capture.jpg'): Promise<DecodeR
 // Fraction of the smaller video side covered by the alignment guide. Matches the CSS
 // `.scanner-guide` size so the ROI the decoder sees lines up with what the user aims.
 const GUIDE_FRACTION = 0.78
+
+// The gateway takes 30 requests a minute from one address, encodes and uploads
+// included. The scanner looks at the picture every SCAN_EVERY_MS but sends only
+// what this budget allows: a quick burst, since most scans succeed early, then
+// one frame every SCAN_REFILL_MS. At most 26 in a minute.
+const SCAN_EVERY_MS = 400
+const SCAN_BURST = 8
+const SCAN_REFILL_MS = 3300
 
 // Variance-of-Laplacian sharpness estimate on a downsampled ROI. Coarse but fast — a
 // blurry frame scores well under ~50, a sharp one well above. Sub-threshold frames
@@ -176,6 +195,9 @@ function Decoder({ t }: { t: Dict }) {
   const [busy, setBusy] = useState(false)
   const [url, setUrl] = useState('')
   const [scanning, setScanning] = useState(false)
+  const [scanPaused, setScanPaused] = useState(false)
+  // Counts the "scan again" presses; each one starts the camera afresh.
+  const [scanRun, setScanRun] = useState(0)
   const [facing, setFacing] = useState<'environment' | 'user'>('environment')
   const [torchSupported, setTorchSupported] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
@@ -256,15 +278,19 @@ function Decoder({ t }: { t: Dict }) {
     let cancelled = false
     setErr(null)
     setResult(null)
-    navigator.mediaDevices
-      .getUserMedia({
+    // Browsers leave mediaDevices out on plain HTTP and in some in-app views.
+    const devices = navigator.mediaDevices
+      ? Promise.resolve(navigator.mediaDevices)
+      : Promise.reject(new Error('no camera API'))
+    devices
+      .then((d) => d.getUserMedia({
         video: {
           facingMode: facing,
           width: { ideal: 1920 },
           height: { ideal: 1920 },
         },
         audio: false,
-      })
+      }))
       .then(async (stream) => {
         if (cancelled) {
           stream.getTracks().forEach((tr) => tr.stop())
@@ -307,7 +333,7 @@ function Decoder({ t }: { t: Dict }) {
       cancelled = true
       stopCamera()
     }
-  }, [mode, facing, stopCamera, t])
+  }, [mode, facing, scanRun, stopCamera, t])
 
   // Tap-to-focus: ask the device to focus + meter on the tapped point. Falls back
   // silently when the camera doesn't support pointsOfInterest. The video is shown
@@ -347,12 +373,20 @@ function Decoder({ t }: { t: Dict }) {
     }
   }, [])
 
-  // Grab the alignment-guide ROI every ~400ms, gate on sharpness, send as PNG.
+  // Grab the alignment-guide ROI, gate on sharpness, send as PNG within the budget.
   useEffect(() => {
     if (!scanning) return
     let active = true
     let inFlight = false
+    let budget = SCAN_BURST
+    let refilledAt = Date.now()
+    let pausedUntil = 0
     const tick = async () => {
+      const now = Date.now()
+      budget = Math.min(SCAN_BURST, budget + (now - refilledAt) / SCAN_REFILL_MS)
+      refilledAt = now
+      setScanPaused(now < pausedUntil)
+      if (now < pausedUntil) return
       const video = videoRef.current
       const canvas = canvasRef.current
       if (inFlight || !active || !video || !canvas || video.readyState < 2) return
@@ -376,11 +410,12 @@ function Decoder({ t }: { t: Dict }) {
         const sharp = roiSharpness(probe.data, side, side)
         const ok = sharp >= SHARPNESS_MIN
         if (active) setSteady(ok)
-        if (!ok) return
+        if (!ok || budget < 1) return
         // PNG is lossless — JPEG ringing on hatched data was killing decodes. Trade
         // ~5x bandwidth at this cadence for a much higher success rate.
         const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'))
         if (!active || !blob) return
+        budget--
         const res = await postDecode(blob, 'capture.png')
         if (active && res.ok) {
           setFlash(true)
@@ -388,13 +423,14 @@ function Decoder({ t }: { t: Dict }) {
           setResult(res)
           stopCamera()
         }
-      } catch {
-        /* keep scanning on transient errors */
+      } catch (e) {
+        // Keep scanning on transient errors, but wait out the limit.
+        if (e instanceof RateLimited) pausedUntil = Date.now() + e.retryAfter * 1000
       } finally {
         inFlight = false
       }
     }
-    const id = setInterval(tick, 400)
+    const id = setInterval(tick, SCAN_EVERY_MS)
     return () => {
       active = false
       clearInterval(id)
@@ -440,9 +476,15 @@ function Decoder({ t }: { t: Dict }) {
           </div>
           <canvas ref={canvasRef} hidden />
           <div className="cam-controls">
-            <span className="hint">
-              {!scanning ? t.startingCamera : steady ? t.pointAtPanel : t.holdSteady}
-            </span>
+            {!scanning && (result?.ok || err) ? (
+              <button className="tab" onClick={() => setScanRun((n) => n + 1)}>
+                {t.scanAgain}
+              </button>
+            ) : (
+              <span className="hint">
+                {!scanning ? t.startingCamera : scanPaused ? t.scanPaused : steady ? t.pointAtPanel : t.holdSteady}
+              </span>
+            )}
             <div className="cam-buttons">
               {torchSupported && (
                 <button className={torchOn ? 'tab active' : 'tab'} onClick={toggleTorch}>
