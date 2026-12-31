@@ -36,6 +36,8 @@ export type Dict = {
   decodeUrlBtn: string
   pointAtPanel: string
   startingCamera: string
+  scanAgain: string
+  scanPaused: string
   flip: string
   torch: string
   tapToFocus: string
@@ -106,6 +108,8 @@ const en: Dict = {
   decodeUrlBtn: 'Decode',
   pointAtPanel: 'Point at a panel…',
   startingCamera: 'Starting camera…',
+  scanAgain: 'Scan again',
+  scanPaused: 'Too many tries. Scanning again within a minute…',
   flip: 'Flip',
   torch: 'Torch',
   tapToFocus: 'Tap to focus',
@@ -176,6 +180,8 @@ const ru: Dict = {
   decodeUrlBtn: 'Декодировать',
   pointAtPanel: 'Наведите на панель…',
   startingCamera: 'Запуск камеры…',
+  scanAgain: 'Сканировать ещё раз',
+  scanPaused: 'Слишком много попыток. Продолжу в течение минуты…',
   flip: 'Перевернуть',
   torch: 'Фонарик',
   tapToFocus: 'Нажмите для фокуса',
