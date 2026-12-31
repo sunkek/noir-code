@@ -4,6 +4,7 @@ package middleware
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,7 +65,9 @@ func RateLimit(cfg RateLimitConfig) gf.Handler {
 }
 
 func (rl *rateLimiter) handle(c gf.Ctx) error {
-	key := rl.keyFn(c)
+	// The key outlives this request, and a header value read from Fiber does not:
+	// it points into a buffer the next request overwrites. Hence the copy.
+	key := strings.Clone(rl.keyFn(c))
 	now := time.Now()
 
 	rl.mu.Lock()
